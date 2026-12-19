@@ -245,7 +245,7 @@ const chip = subjId => h('span', { class: 'chip', style: '--c:var(--c-' + subjId
 const pct = (c, n) => n ? Math.round(c / n * 100) + '%' : '–';
 
 /* ---------- 問題カード ---------- */
-const SRC = k => (k.startsWith('r:') ? '復習' : k.startsWith('w:') ? '週次' : k.startsWith('x-') ? '先取り' : '日次');
+const SRC = k => (k.startsWith('p:') ? '解き直し' : k.startsWith('r:') ? '復習' : k.startsWith('w:') ? '週次' : k.startsWith('x-') ? '先取り' : '日次');
 function statusText(s) {
   if (s.st === 'wrong') return '→ 次の復習 ' + jshort(s.due) + '（3日後）';
   if (s.st === 'rec1') return '→ 念押し ' + jshort(s.due) + '（1週間後）。もう一度正解で定着';
@@ -268,9 +268,9 @@ function QCard(q, idx, get, set, meta, onChange) {
     const cls = 'ox' + (chosen ? (correct ? ' is-right' : ' is-wrong') : '') + (done && !chosen && correct ? ' is-answer' : '');
     return h('button', {
       type: 'button', class: cls, disabled: done,
-      'aria-label': val ? '○（正しい）' : '×（誤り）',
+      'aria-label': val ? '○' : '×',
       onclick: () => { set(val); fresh = true; draw(); if (onChange) onChange(); }
-    }, h('span', { class: 'glyph' }, val ? '○' : '×'), h('span', { class: 'lbl' }, val ? '正しい' : '誤り'));
+    }, h('span', { class: 'glyph' }, val ? '○' : '×'));
   }
   function draw() {
     const ans = get(), done = ans !== undefined, ok = done && ans === q.a;
@@ -279,9 +279,8 @@ function QCard(q, idx, get, set, meta, onChange) {
       h('p', { class: 'qtext' }, q.t),
       h('div', { class: 'btns', role: 'group', 'aria-label': '○か×で答える' }, opt(true), opt(false)),
       done ? h('div', { class: 'result ' + (ok ? 'ok' : 'ng') + (fresh ? ' pop' : ''), 'aria-live': 'polite' },
-        h('span', { class: 'stamp', 'aria-hidden': 'true' }, ok ? '正' : '誤'),
         h('div', { class: 'rbody' },
-          h('p', { class: 'rhead' }, (ok ? '正解' : '不正解') + '　正しくは「' + (q.a ? '○' : '×') + '」'),
+          h('p', { class: 'rhead' }, ok ? '正解' : '不正解'),
           h('p', { class: 'rexp' }, q.e))) : null,
       done ? histLine(q.id) : null
     ].filter(Boolean));
@@ -293,6 +292,7 @@ function QCard(q, idx, get, set, meta, onChange) {
 
 /* ---------- ホーム ---------- */
 function Home() {
+  for (const k in RSESS) delete RSESS[k];
   const t = today(), tp = topicFor(t), sc = dailyScore(t), wk = weekStart(t);
   const ws = weeklyScore(wk), avail = weekAvailable(wk), st = streak();
 
@@ -375,9 +375,11 @@ function Daily(date, from) {
 // 予定より先に解くページ（科目ページの「未出題」から開く）
 function EarlyPage(tp) { return TopicPage(tp, 'x-' + tp.id, '#s-' + tp.subj, '未出題（先に解く）'); }
 
-function TopicPage(tp, key, from, whenText) {
+function TopicPage(tp, key, from, whenText, opts) {
+  opts = opts || {};
+  const attempt = !!opts.attempt, A = {};
   const scoreOf = () => {
-    const ans = S.daily[key] || {}; let n = 0, c = 0;
+    const ans = attempt ? A : (S.daily[key] || {}); let n = 0, c = 0;
     tp.qs.forEach(q => { if (q.id in ans) { n++; if (ans[q.id] === q.a) c++; } });
     return { n, c, total: tp.qs.length, done: n === tp.qs.length };
   };
@@ -390,6 +392,7 @@ function TopicPage(tp, key, from, whenText) {
       resultBox.append(
         h('p', { class: 'big' }, sc.c + ' / ' + sc.total),
         h('p', null, sc.c === sc.total ? '全問正解です。' : '間違えた問題は、解説を読み直しておきましょう。'));
+      if (opts.onDone) opts.onDone();
     } else resultBox.className = 'summary-box';
     refreshNext();
   }
@@ -403,9 +406,18 @@ function TopicPage(tp, key, from, whenText) {
   function refreshNext() {
     nextBox.replaceChildren();
     if (!scoreOf().done) return;
+    if (opts.nextFn) {
+      nextBox.append(h('button', { type: 'button', class: 'btn primary nextbtn', onclick: opts.nextFn }, h('span', { class: 'nx-l' }, '次に進む'), h('span', { class: 'nx-t' }, 'ランダムで、まだ解いていない単元へ')));
+      return;
+    }
+    nextBox.append(h('button', { type: 'button', class: 'btn retrybtn', onclick: restart }, 'もう一度解く（記録はそのまま、解き直しとして追加）'));
     const nt = nextTopic();
     if (nt) nextBox.append(link('#t-' + nt.id, 'btn nextbtn', h('span', { class: 'nx-l' }, '次に進む'), h('span', { class: 'nx-t' }, (nt.ch ? nt.ch + '　' : '') + nt.title)));
     else nextBox.append(h('p', { class: 'hint' }, 'この科目で先に解ける単元は、これで最後です。'));
+  }
+  function restart() {
+    app.replaceChildren(TopicPage(tp, newAttemptKey(), from, whenText.replace(/（解き直し）$/, '') + '（解き直し）', { attempt: true }));
+    window.scrollTo(0, 0);
   }
   const resetBtn = h('button', { type: 'button', class: 'linkbtn' }, '解答をリセット');
   let armed = false;
@@ -414,8 +426,8 @@ function TopicPage(tp, key, from, whenText) {
     delete S.daily[key]; dropLog(key); save(); route();
   });
   const qs = tp.qs.map((q, i) => QCard(q, i,
-    () => (S.daily[key] || {})[q.id],
-    v => { (S.daily[key] = S.daily[key] || {})[q.id] = v; addLog(q.id, v, key); save(); },
+    () => (attempt ? A : (S.daily[key] || {}))[q.id],
+    v => { if (attempt) A[q.id] = v; else (S.daily[key] = S.daily[key] || {})[q.id] = v; addLog(q.id, v, key); save(); },
     null, refreshResult));
   refreshResult();
   const backHref = from || '#home';
@@ -433,8 +445,32 @@ function TopicPage(tp, key, from, whenText) {
     resultBox,
     nextBox,
     h('div', { class: 'nav-row' }, link('#s-' + tp.subj, 'btn', SUBJ_BY_ID[tp.subj].name + 'の一覧へ'), link('#home', 'btn ghost', 'トップへ')),
-    h('div', { class: 'center' }, resetBtn),
+    attempt ? null : h('div', { class: 'center' }, resetBtn),
     Footer());
+}
+
+/* ---------- ランダム出題 ---------- */
+function randomPage(subjId, ci) {
+  const cats = catList(subjId), c = cats[ci];
+  if (!c) return Home();
+  const rkey = subjId + '|' + c, st = RSESS[rkey] = RSESS[rkey] || { done: new Set(), cur: null, key: null };
+  const label = CHL[c] || c;
+  const pool = TOPICS.filter(t => t.subj === subjId && chOf(t) === c && !st.done.has(t.id));
+  if (!st.cur || !pool.some(t => t.id === st.cur)) {
+    if (!pool.length) {
+      return h('main', { class: 'page' }, link('#s-' + subjId, 'back', '← ' + SUBJ_BY_ID[subjId].name + 'の一覧'),
+        h('header', { class: 'thead' }, h('div', { class: 'meta-row' }, chip(subjId), h('span', { class: 'when' }, label + '　ランダム')), h('h1', { class: 'ttitle' }, 'このカテゴリは、一通り解きました')),
+        h('p', { class: 'hint' }, '「' + label + '」の全 ' + st.done.size + ' 単元を、ランダムで解き終えました。もう一度やるときは、科目ページのランダムボタンから始めてください。'),
+        h('div', { class: 'nav-row' }, link('#s-' + subjId, 'btn', SUBJ_BY_ID[subjId].name + 'の一覧へ'), link('#home', 'btn ghost', 'トップへ')), Footer());
+    }
+    st.cur = pool[Math.floor(Math.random() * pool.length)].id; st.key = newAttemptKey();
+  }
+  const tp = TOPIC_BY_ID[st.cur];
+  return TopicPage(tp, st.key, '#s-' + subjId, label + '　ランダム（未解答 ' + pool.length + ' 単元）', {
+    attempt: true,
+    onDone: () => { st.done.add(tp.id); },
+    nextFn: () => { st.done.add(tp.id); st.cur = null; st.key = null; app.replaceChildren(randomPage(subjId, ci)); window.scrollTo(0, 0); }
+  });
 }
 
 /* ---------- 週次テスト ---------- */
@@ -509,6 +545,11 @@ function Weekly(wk) {
 
 /* ---------- 科目ページ ---------- */
 const TABSEL = {};
+const CHL = { '総則': 'A 総則', '物権': 'B 物権', '担保物権': 'C 担保物権', '債権総論': 'D 債権総論', '契約総論': 'E 契約総論', '契約各論': 'F 契約各論', '法定債権': 'G 法定債権', '親族': 'H 親族', '相続': 'I 相続', '不動産登記制度': 'A 不動産登記制度', '所有権に関する登記': 'B 所有権に関する登記', '担保権に関する登記': 'C 担保権に関する登記', '用益権に関する登記': 'D 用益権に関する登記', '仮登記': 'E 仮登記', 'その他の登記': 'F その他の登記', 'その他の手続': 'G その他の手続', '改正不登法': 'H 改正不登法' };
+const chOf = t => t.ch || 'その他';
+const RSESS = {};
+const newAttemptKey = () => 'p:' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+function catList(subjId) { const cs = []; TOPICS.forEach(t => { if (t.subj === subjId && !cs.includes(chOf(t))) cs.push(chOf(t)); }); return cs.sort((x, y) => (CHL[x] || '').localeCompare(CHL[y] || '')); }
 function Subject(id) {
   const s = SUBJ_BY_ID[id];
   const k = subjectStats(id);
@@ -533,9 +574,7 @@ function Subject(id) {
       : (n ? h('span', { class: 'badge' }, n + '/' + t.qs.length + ' 回答済み') : h('span', { class: 'badge none' }, '先に解く'));
     return h('li', null, link('#t-' + t.id, 'rowlink early', h('span', { class: 'rl-main' }, h('span', { class: 'rl-date' }, (nd ? '出題予定 ' + jdate(nd) : (earlyDone(t) ? '先に解答済み（定期出題はスキップ）' : '出題予定なし'))), h('span', { class: 'rl-title' }, t.title)), badge));
   };
-  const CHL = { '総則': 'A 総則', '物権': 'B 物権', '担保物権': 'C 担保物権', '債権総論': 'D 債権総論', '契約総論': 'E 契約総論', '契約各論': 'F 契約各論', '法定債権': 'G 法定債権', '親族': 'H 親族', '相続': 'I 相続' };
-  const chOf = t => t.ch || 'その他';
-  const chs = []; upcoming.forEach(t => { if (!chs.includes(chOf(t))) chs.push(chOf(t)); });
+  const chs = []; upcoming.forEach(t => { if (!chs.includes(chOf(t))) chs.push(chOf(t)); }); chs.sort((x, y) => (CHL[x] || '').localeCompare(CHL[y] || ''));
   const tabs = h('div', { class: 'tabs', role: 'tablist', 'aria-label': '単元' }), upBox = h('div');
   function drawUp() {
     const sel = chs.includes(TABSEL[id]) ? TABSEL[id] : chs[0];
@@ -556,6 +595,10 @@ function Subject(id) {
   if (upcoming.length) drawUp();
   setTimeout(() => { const on = tabs.querySelector('.tab.on'); if (on) on.scrollIntoView({ block: 'nearest', inline: 'center' }); }, 0);
   const upList = upcoming.length ? h('div', null, chs.length > 1 ? tabs : null, upBox) : h('p', { class: 'hint' }, '未出題のトピックはありません。');
+  const randBtns = h('div', { class: 'randgrid' }, catList(id).map((c, i) => h('a', {
+    href: '#rand-' + id + '-' + i, class: 'randbtn',
+    onclick: () => { delete RSESS[id + '|' + c]; }
+  }, h('span', { class: 'rb-l' }, '🎲 ' + (CHL[c] || c)), h('span', { class: 'rb-n' }, TOPICS.filter(t => t.subj === id && chOf(t) === c).length + '単元'))));
   return h('main', { class: 'page' },
     link('#home', 'back', '← トップ'),
     h('header', { class: 'thead subj-head', style: '--c:var(--c-' + id + ')' },
@@ -564,6 +607,9 @@ function Subject(id) {
         h('div', null, h('b', null, String(k.total)), h('span', null, '単元')),
         h('div', null, h('b', null, String(k.mastered)), h('span', null, '全問正解')),
         h('div', null, h('b', null, k.pct + '%'), h('span', null, '全問正解の割合')))),
+    h('h3', { class: 'sec' }, 'ランダム出題'),
+    h('p', { class: 'hint' }, 'カテゴリを選ぶと、そのカテゴリの中からランダムに1単元が出ます（解いたことのある単元も出ます）。解いたあとの「次に進む」では、今回まだ解いていない単元から、またランダムに出ます。'),
+    randBtns,
     h('h3', { class: 'sec' }, 'これまでの出題'),
     list,
     h('h3', { class: 'sec' }, '未出題（' + upcoming.length + '）'),
@@ -693,6 +739,7 @@ function route() {
   if (hash === 'review') view = Review();
   else if (hash === 'weekly') view = Weekly(weekStart(t));
   else if ((m = hash.match(/^w-(\d{4}-\d{2}-\d{2})$/)) && isDate(m[1]) && m[1] >= weekStart(START) && m[1] <= weekStart(t)) view = Weekly(m[1]);
+  else if ((m = hash.match(/^rand-([a-z]+)-(\d+)$/)) && SUBJ_BY_ID[m[1]]) view = randomPage(m[1], Number(m[2]));
   else if ((m = hash.match(/^s-([a-z]+)$/)) && SUBJ_BY_ID[m[1]]) view = Subject(m[1]);
   else if ((m = hash.match(/^t-([a-z0-9-]+)$/)) && TOPIC_BY_ID[m[1]]) view = EarlyPage(TOPIC_BY_ID[m[1]]);
   else if ((m = hash.match(/^d-(\d{4}-\d{2}-\d{2})(?:-from-([a-z]+))?$/)) && m[1] >= START && m[1] <= t) view = Daily(m[1], m[2] && SUBJ_BY_ID[m[2]] ? '#s-' + m[2] : null);
