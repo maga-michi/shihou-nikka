@@ -72,11 +72,11 @@ function shuffle(arr, r) { const a = arr.slice(); for (let i = a.length - 1; i >
 
 /* ---------- 状態 ---------- */
 const LS_KEY = 'shihou-nikka-v1';
-let S = { daily: {}, weekly: {}, sets: {}, issued: {}, log: {}, rv: {} };
+let S = { daily: {}, weekly: {}, sets: {}, issued: {}, log: {}, rv: {}, flags: {} };
 let remote = null, saveTimer = null;
 
 function loadLocal() {
-  try { const r = localStorage.getItem(LS_KEY); if (r) { const o = JSON.parse(r); S = Object.assign({ daily: {}, weekly: {}, sets: {}, issued: {}, log: {}, rv: {} }, o); } } catch (e) { /* 保存なしで続行 */ }
+  try { const r = localStorage.getItem(LS_KEY); if (r) { const o = JSON.parse(r); S = Object.assign({ daily: {}, weekly: {}, sets: {}, issued: {}, log: {}, rv: {}, flags: {} }, o); } } catch (e) { /* 保存なしで続行 */ }
   migrateLog(); SCHED = null;
 }
 function persistLocal() { try { localStorage.setItem(LS_KEY, JSON.stringify(S)); } catch (e) { /* 無視 */ } }
@@ -88,6 +88,7 @@ function mergeInto(a, b) {
   a.sets = Object.assign({}, b.sets || {}, a.sets || {});
   a.issued = Object.assign({}, b.issued || {}, a.issued || {});
   a.rv = a.rv || {};
+  a.flags = Object.assign({}, b.flags || {}, a.flags || {});
   for (const dt in (b.rv || {})) a.rv[dt] = Object.assign({}, b.rv[dt], a.rv[dt] || {});
   a.log = a.log || {};
   for (const id in (b.log || {})) {
@@ -131,7 +132,7 @@ function ensureLog(id, ok, k, d) {
   const L = S.log[id] = S.log[id] || [];
   if (!L.some(e => e.k === k)) L.push({ d, ok, k });
 }
-function addLog(id, val, k) { ensureLog(id, val === QMAP[id].a, k, today()); }
+function addLog(id, val, k, correct) { ensureLog(id, val === (correct === undefined ? QMAP[id].a : correct), k, today()); }
 function dropLog(k) {
   for (const id in S.log) { S.log[id] = S.log[id].filter(e => e.k !== k); if (!S.log[id].length) delete S.log[id]; }
 }
@@ -157,6 +158,15 @@ function qState(id) {
     } else { st = 'wrong'; due = addDays(e.d, 3); healed = false; }
   }
   return { st, due, healed, log: L };
+}
+const isFlag = id => !!(S.flags && S.flags[id]);
+function setFlag(id, v) { S.flags = S.flags || {}; S.flags[id] = !!v; save(); }
+const solvedToday = id => (S.log[id] || []).some(e => e.d === today());
+function okStreak(id) { let n = 0; const L = qState(id).log; for (let i = L.length - 1; i >= 0 && L[i].ok; i--) n++; return n; }
+// ランダム出題の対象：当日に解いた問題がなく、4回連続正解で外れていない（フラグ付きは外れない）
+function randEligible(t) {
+  if (t.qs.some(q => solvedToday(q.id))) return false;
+  return t.qs.some(q => isFlag(q.id) || okStreak(q.id) < 4);
 }
 const good = (id, v) => v !== undefined && (v === QMAP[id].a || qState(id).st === 'ok');
 const QORDER = {}; Object.keys(QMAP).forEach((id, i) => { QORDER[id] = i; });
@@ -280,7 +290,8 @@ function QCard(q, idx, get, set, meta, onChange) {
   function draw() {
     const ans = get(), done = ans !== undefined, ok = done && ans === q.a;
     root.replaceChildren(...[
-      h('div', { class: 'qhead' }, h('span', { class: 'qno' }, '問' + (idx + 1)), meta),
+      h('div', { class: 'qhead' }, h('span', { class: 'qno' }, '問' + (idx + 1)), meta,
+        h('button', { type: 'button', class: 'flagbtn' + (isFlag(q.id) ? ' on' : ''), 'aria-pressed': isFlag(q.id) ? 'true' : 'false', 'aria-label': 'フラグ', onclick: () => { setFlag(q.id, !isFlag(q.id)); draw(); } }, '⚑')),
       h('p', { class: 'qtext' }, q.t),
       h('div', { class: 'btns', role: 'group', 'aria-label': '○か×で答える' }, opt(true), opt(false)),
       done ? h('div', { class: 'result ' + (ok ? 'ok' : 'ng') + (fresh ? ' pop' : ''), 'aria-live': 'polite' },
@@ -394,9 +405,11 @@ function EarlyPage(tp) { return TopicPage(tp, 'x-' + tp.id, '#s-' + tp.subj, '�
 function TopicPage(tp, key, from, whenText, opts) {
   opts = opts || {};
   const attempt = !!opts.attempt, A = {};
+  // ランダム出題・解き直しでは、正誤を入れ替えた別の言い回しがある問題を、半々で出す（記録は同じ問題として残る）
+  const qv = tp.qs.map(q => (attempt && q.alt && Math.random() < 0.5) ? Object.assign({}, q, { t: q.alt.t, a: q.alt.a, e: q.alt.e }) : q);
   const scoreOf = () => {
     const ans = attempt ? A : (S.daily[key] || {}); let n = 0, c = 0;
-    tp.qs.forEach(q => { if (q.id in ans) { n++; if (ans[q.id] === q.a) c++; } });
+    qv.forEach(q => { if (q.id in ans) { n++; if (ans[q.id] === q.a) c++; } });
     return { n, c, total: tp.qs.length, done: n === tp.qs.length };
   };
   const resultBox = h('div', { class: 'summary-box', 'aria-live': 'polite' });
@@ -420,7 +433,7 @@ function TopicPage(tp, key, from, whenText, opts) {
     nextBox.replaceChildren();
     if (!scoreOf().done) return;
     if (opts.nextFn) {
-      nextBox.append(h('button', { type: 'button', class: 'btn primary nextbtn', onclick: opts.nextFn }, h('span', { class: 'nx-l' }, '次に進む'), h('span', { class: 'nx-t' }, 'ランダムで、まだ解いていない単元へ')));
+      nextBox.append(h('button', { type: 'button', class: 'btn primary nextbtn bignext', onclick: opts.nextFn }, h('span', { class: 'nx-l' }, '次に進む'), h('span', { class: 'nx-t' }, 'ランダムで、まだ解いていない単元へ')));
       return;
     }
     nextBox.append(h('button', { type: 'button', class: 'btn retrybtn', onclick: restart }, 'もう一度解く'));
@@ -441,9 +454,9 @@ function TopicPage(tp, key, from, whenText, opts) {
     for (const id of ids) if (S.log[id]) { S.log[id] = S.log[id].filter(e => e.k !== key); if (!S.log[id].length) delete S.log[id]; }
     save(); route();
   });
-  const qs = tp.qs.map((q, i) => QCard(q, i,
+  const qs = qv.map((q, i) => QCard(q, i,
     () => (attempt ? A : (S.daily[key] || {}))[q.id],
-    v => { if (attempt) A[q.id] = v; else (S.daily[key] = S.daily[key] || {})[q.id] = v; addLog(q.id, v, key); save(); },
+    v => { if (attempt) A[q.id] = v; else (S.daily[key] = S.daily[key] || {})[q.id] = v; addLog(q.id, v, key, q.a); save(); },
     null, refreshResult));
   refreshResult();
   const backHref = from || '#home';
@@ -460,7 +473,7 @@ function TopicPage(tp, key, from, whenText, opts) {
     h('div', { class: 'qlist' }, qs),
     resultBox,
     nextBox,
-    h('div', { class: 'nav-row' }, link('#s-' + tp.subj, 'btn', SUBJ_BY_ID[tp.subj].name + 'の一覧へ')),
+    h('div', { class: 'nav-row' }, link('#s-' + tp.subj, opts.nextFn ? 'btn ghost' : 'btn', SUBJ_BY_ID[tp.subj].name + 'の一覧へ')),
     attempt ? null : h('div', { class: 'center' }, resetBtn),
     Footer());
 }
@@ -471,12 +484,12 @@ function randomPage(subjId, ci) {
   if (!c) return Home();
   const rkey = subjId + '|' + c, st = RSESS[rkey] = RSESS[rkey] || { done: new Set(), cur: null, key: null };
   const label = CHL[c] || c;
-  const pool = TOPICS.filter(t => t.subj === subjId && chOf(t) === c && !st.done.has(t.id));
+  const pool = TOPICS.filter(t => t.subj === subjId && chOf(t) === c && !st.done.has(t.id) && (t.id === st.cur || randEligible(t)));
   if (!st.cur || !pool.some(t => t.id === st.cur)) {
     if (!pool.length) {
       return h('main', { class: 'page' }, link('#s-' + subjId, 'back', '← ' + SUBJ_BY_ID[subjId].name + 'の一覧'),
-        h('header', { class: 'thead' }, h('div', { class: 'meta-row' }, chip(subjId), h('span', { class: 'when' }, label + '　ランダム')), h('h1', { class: 'ttitle' }, 'このカテゴリは、一通り解きました')),
-        h('p', { class: 'hint' }, '「' + label + '」の全 ' + st.done.size + ' 単元を、ランダムで解き終えました。もう一度やるときは、科目ページのランダムボタンから始めてください。'),
+        h('header', { class: 'thead' }, h('div', { class: 'meta-row' }, chip(subjId), h('span', { class: 'when' }, label + '　ランダム')), h('h1', { class: 'ttitle' }, '出題できる単元がありません')),
+        h('p', { class: 'hint' }, '「' + label + '」では、ランダムで ' + st.done.size + ' 単元を解きました。当日に解いた問題と、4回連続で正解した問題（フラグ付きを除く）は、ランダム出題に出ません。'),
         h('div', { class: 'nav-row' }, link('#s-' + subjId, 'btn', SUBJ_BY_ID[subjId].name + 'の一覧へ')), Footer());
     }
     st.cur = pool[Math.floor(Math.random() * pool.length)].id; st.key = newAttemptKey();
@@ -617,9 +630,34 @@ function Subject(id) {
         h('div', null, h('b', null, String(k.total)), h('span', null, '単元')),
         h('div', null, h('b', null, String(k.mastered)), h('span', null, '全問正解')),
         h('div', null, h('b', null, k.pct + '%'), h('span', null, '全問正解の割合')))),
+    link('#f-' + id, 'btn flaglink', '⚑　フラグ付きの問題（' + TOPICS.filter(t => t.subj === id).reduce((n, t) => n + t.qs.filter(q => isFlag(q.id)).length, 0) + '）'),
     h('h3', { class: 'sec' }, '単元一覧（' + upcoming.length + '）'),
     h('p', { class: 'hint' }, 'どの単元も、いつでも何度でも解けます。正誤の履歴は、解いたあとに表示されます。'),
     upList, Footer());
+}
+
+/* ---------- フラグ付きの問題 ---------- */
+function FlagPage(subjId) {
+  const s = SUBJ_BY_ID[subjId];
+  const items = [];
+  TOPICS.filter(t => t.subj === subjId).forEach(t => t.qs.forEach((q, i) => { if (isFlag(q.id)) items.push({ t, q, i }); }));
+  const cards = items.map(({ t, q, i }) => {
+    const box = h('section', { class: 'qcard' });
+    const draw = () => box.replaceChildren(
+      h('div', { class: 'qhead' }, link('#t-' + t.id, 'flagtopic', (t.ch ? (CHL[t.ch] || t.ch) + '　' : '') + t.title),
+        h('button', { type: 'button', class: 'flagbtn' + (isFlag(q.id) ? ' on' : ''), 'aria-pressed': isFlag(q.id) ? 'true' : 'false', 'aria-label': 'フラグ', onclick: () => { setFlag(q.id, !isFlag(q.id)); draw(); } }, '⚑')),
+      h('p', { class: 'qtext' }, q.t),
+      h('div', { class: 'result ' + (q.a ? 'ok' : 'ng') },
+        h('div', { class: 'rbody' }, h('p', { class: 'rhead' }, '答え　' + (q.a ? '○' : '×')), h('p', { class: 'rexp' }, q.e))),
+      histLine(q.id));
+    draw();
+    return box;
+  });
+  return h('main', { class: 'page' }, link('#s-' + subjId, 'back', '← ' + s.name + 'の一覧'),
+    h('header', { class: 'thead' }, h('div', { class: 'meta-row' }, chip(subjId)), h('h1', { class: 'ttitle' }, 'フラグ付きの問題（' + items.length + '）')),
+    items.length ? h('p', { class: 'hint' }, '旗を押すと、フラグを外せます（外してもこのページを離れるまでは表示されたままです）。単元名を押すと、その単元を解けます。')
+      : h('p', { class: 'hint' }, 'フラグを付けた問題は、まだありません。問題の右上の旗を押すと、ここに集まります。'),
+    h('div', { class: 'qlist' }, cards), Footer());
 }
 
 /* ---------- 復習ページ ---------- */
@@ -745,6 +783,7 @@ function route() {
   else if (hash === 'weekly') view = Weekly(weekStart(t));
   else if ((m = hash.match(/^w-(\d{4}-\d{2}-\d{2})$/)) && isDate(m[1]) && m[1] >= weekStart(START) && m[1] <= weekStart(t)) view = Weekly(m[1]);
   else if ((m = hash.match(/^rand-([a-z]+)-(\d+)$/)) && SUBJ_BY_ID[m[1]]) view = randomPage(m[1], Number(m[2]));
+  else if ((m = hash.match(/^f-([a-z]+)$/)) && SUBJ_BY_ID[m[1]]) view = FlagPage(m[1]);
   else if ((m = hash.match(/^s-([a-z]+)$/)) && SUBJ_BY_ID[m[1]]) view = Subject(m[1]);
   else if ((m = hash.match(/^t-([a-z0-9-]+)$/)) && TOPIC_BY_ID[m[1]]) view = EarlyPage(TOPIC_BY_ID[m[1]]);
   else if ((m = hash.match(/^d-(\d{4}-\d{2}-\d{2})(?:-(from-)?([a-z]+))?$/)) && m[1] >= START && m[1] <= t) view = m[3] && SUBJ_BY_ID[m[3]] && topicFor(m[1], m[3]) ? Daily(m[1], m[3], m[2] ? '#s-' + m[3] : '#d-' + m[1]) : DayIndex(m[1]);

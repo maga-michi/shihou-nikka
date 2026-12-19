@@ -1,5 +1,5 @@
 // オフライン対応。ファイルを更新したら、VERSION を書き換えると、端末側も入れ替わります。
-const VERSION = 'nikka-v4';
+const VERSION = 'nikka-v5';
 const CORE = ['./', './index.html', './app.js', './data.js', './manifest.webmanifest', './icons/icon-192.png', './icons/icon-512.png'];
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(VERSION).then(c => c.addAll(CORE)).then(() => self.skipWaiting()));
