@@ -18,7 +18,7 @@
   --paper:#F2F4F8; --card:#FFFFFF; --ink:#16213A; --ink2:#566079; --line:#DCE1EB;
   --accent:#2B3F8F; --accent-ink:#FFFFFF;
   --good:#1B7A5A; --good-bg:#E3F3EB; --bad:#C0392B; --bad-bg:#FBE8E5;
-  --c-minpo:#2B3F8F; --c-fudosan:#0C7A84; --c-kaisha:#946212; --c-shogyo:#7A3E8E;
+  --c-minpo:#2B3F8F; --c-fudosan:#0C7A84; --c-kaisha:#946212; --c-shoho:#946212; --c-shogyo:#7A3E8E;
   --serif:"Shippori Mincho","Hiragino Mincho ProN","Yu Mincho","Noto Serif JP",serif;
   --sans:"Zen Kaku Gothic New","Hiragino Sans","Yu Gothic","Noto Sans JP",sans-serif;
 }
@@ -26,12 +26,12 @@
   --paper:#0F1424; --card:#182036; --ink:#E9EDF8; --ink2:#A2ACC6; --line:#2B3654;
   --accent:#8FA4FF; --accent-ink:#0F1424;
   --good:#5DCBA0; --good-bg:#16332B; --bad:#FF8C7C; --bad-bg:#3A1F1F;
-  --c-minpo:#8FA4FF; --c-fudosan:#4FC3CC; --c-kaisha:#E2B552; --c-shogyo:#C894DC; color-scheme:dark}}
+  --c-minpo:#8FA4FF; --c-fudosan:#4FC3CC; --c-kaisha:#E2B552; --c-shoho:#E2B552; --c-shogyo:#C894DC; color-scheme:dark}}
 :root[data-theme="dark"]{
   --paper:#0F1424; --card:#182036; --ink:#E9EDF8; --ink2:#A2ACC6; --line:#2B3654;
   --accent:#8FA4FF; --accent-ink:#0F1424;
   --good:#5DCBA0; --good-bg:#16332B; --bad:#FF8C7C; --bad-bg:#3A1F1F;
-  --c-minpo:#8FA4FF; --c-fudosan:#4FC3CC; --c-kaisha:#E2B552; --c-shogyo:#C894DC; color-scheme:dark}
+  --c-minpo:#8FA4FF; --c-fudosan:#4FC3CC; --c-kaisha:#E2B552; --c-shoho:#E2B552; --c-shogyo:#C894DC; color-scheme:dark}
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
 
 *{box-sizing:border-box}
@@ -137,7 +137,7 @@ ul{padding:0;list-style:none}
 .summary-box{display:none;background:var(--card);border:1px solid var(--line);border-radius:16px;padding:14px 16px;text-align:center;font-size:14.5px;color:var(--ink2)}
 .summary-box.show{display:block}
 .summary-box .big{font-family:var(--serif);font-weight:700;font-size:34px;color:var(--ink);line-height:1.3;font-variant-numeric:tabular-nums}
-.nav-row{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.nav-row{display:grid;grid-template-columns:1fr;gap:10px}
 .center{text-align:center}
 .linkbtn{background:none;border:0;color:var(--ink2);font-size:13px;text-decoration:underline;cursor:pointer;padding:8px}
 
@@ -189,14 +189,21 @@ ul{padding:0;list-style:none}
 .bk-lbl{display:block;font-size:12px;color:var(--ink2);margin:6px 0}
 .bk-file{display:block;margin-top:4px;font-size:12px;max-width:100%}
 .bk-ta{width:100%;box-sizing:border-box;font:12px/1.4 ui-monospace,monospace;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--ink);padding:8px}
-.nextbox{margin:18px 0 4px;display:flex;flex-direction:column;gap:10px}
-.retrybtn{width:100%;box-sizing:border-box}
-.randgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:8px;margin:6px 0 4px}
+.nextbox{margin:18px 0 4px;display:flex;flex-direction:row;gap:10px;align-items:stretch}
+.nextbox>*{flex:1 1 0;min-width:0}
+.nextbox .hint{flex:1 1 100%}
+.retrybtn{box-sizing:border-box}
+.randbox{margin:2px 0 12px}
+.todaylist{list-style:none;margin:10px 0;padding:0;display:flex;flex-direction:column;gap:8px}
+.todayrow{display:flex;align-items:center;gap:10px;padding:10px 12px;border-radius:12px;background:var(--paper);border:1.5px solid var(--line);color:var(--ink);text-decoration:none}
+.todayrow:hover{border-color:var(--accent)}
+.tr-title{flex:1;min-width:0;font-weight:700;font-size:14px}
+.tr-prog{flex:none;font-size:13px;color:var(--ink2)}
 .randbtn{display:flex;flex-direction:column;gap:2px;padding:10px 12px;border:1.5px solid var(--line);border-radius:12px;background:var(--paper);color:var(--ink);text-decoration:none}
 .randbtn:hover{border-color:var(--accent)}
 .randbtn .rb-l{font-weight:700;font-size:14px}
 .randbtn .rb-n{font-size:12px;color:var(--ink2)}
-.nextbtn{display:flex;flex-direction:column;align-items:flex-start;gap:2px;width:100%;box-sizing:border-box;text-align:left}
+.nextbtn{display:flex;flex-direction:column;align-items:flex-start;gap:2px;box-sizing:border-box;text-align:left}
 .nextbtn .nx-l{font-weight:700;font-size:15px}
 .nextbtn .nx-t{font-size:13px;opacity:.85}
 .tab{flex:none;display:inline-flex;align-items:center;gap:6px;padding:8px 14px;border-radius:999px;border:1px solid var(--line);background:var(--card);color:var(--ink2);font:inherit;font-size:14px;font-weight:700;cursor:pointer;white-space:nowrap}

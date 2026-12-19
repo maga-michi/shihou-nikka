@@ -21,7 +21,7 @@ const jshort = s => { const d = parse(s); return (d.getMonth() + 1) + '/' + d.ge
 const isDate = s => /^\d{4}-\d{2}-\d{2}$/.test(s);
 
 /* ---------- 出題スケジュール ---------- */
-// 1日1トピック。科目は 民法→不動産登記法→会社法→商業登記法 の順に回り、各科目のトピックも順に進む。
+// 1日3トピック（3科目から1つずつ）。各科目の中では、まだ出していないトピックからランダムに選ぶ（日付ごとに固定）。
 // 先に解き終えた（3問すべて回答した）トピックは、定期出題をスキップする。
 // 出題済みの日付は S.issued に固定して、あとから変わらないようにする。
 let SCHED = null;
@@ -31,24 +31,30 @@ function buildSched() {
   const map = {}, used = new Set(), last = {};
   const bySubj = {}; SUBJECTS.forEach(x => { bySubj[x.id] = TOPICS.filter(tp => tp.subj === x.id); });
   let changed = false;
-  for (let d = START, i = 0; d <= horizon; d = addDays(d, 1), i++) {
-    const list = bySubj[SUBJECTS[i % SUBJECTS.length].id];
-    let tp = S.issued[d] && TOPIC_BY_ID[S.issued[d]];
-    if (!tp) {
-      tp = list.find(x => !used.has(x.id) && !earlyDone(x));
-      if (!tp) tp = list.reduce((best, x) => ((last[x.id] || '') < (last[best.id] || '') ? x : best), list[0]);
-      if (d <= t) { S.issued[d] = tp.id; changed = true; }
-    }
-    used.add(tp.id); last[tp.id] = d; map[d] = tp;
+  for (let d = START; d <= horizon; d = addDays(d, 1)) {
+    const v = S.issued[d], fixed = (Array.isArray(v) ? v : (v ? [v] : [])).map(id => TOPIC_BY_ID[id]).filter(Boolean);
+    const picks = SUBJECTS.map(sj => {
+      const list = bySubj[sj.id];
+      let tp = fixed.find(x => x.subj === sj.id);
+      if (!tp) {
+        const cands = list.filter(x => !used.has(x.id) && !earlyDone(x));
+        if (cands.length) tp = cands[Math.floor(rng(d + '|' + sj.id)() * cands.length)];
+        else tp = list.reduce((best, x) => ((last[x.id] || '') < (last[best.id] || '') ? x : best), list[0]);
+      }
+      used.add(tp.id); last[tp.id] = d; return tp;
+    });
+    if (d <= t && (!Array.isArray(v) || v.length !== picks.length)) { S.issued[d] = picks.map(x => x.id); changed = true; }
+    map[d] = picks;
   }
   if (changed) flush();
   return map;
 }
-function topicFor(date) {
-  if (date < START) return null;
+function topicsFor(date) {
+  if (date < START) return [];
   if (!SCHED) SCHED = buildSched();
-  return SCHED[date] || null;
+  return SCHED[date] || [];
 }
+function topicFor(date, subj) { return topicsFor(date).find(x => x.subj === subj) || null; }
 function datesUpTo(end) {
   const out = [];
   for (let d = START; d <= end; d = addDays(d, 1)) out.push(d);
@@ -169,19 +175,18 @@ function reviewState(date) {
 }
 
 /* ---------- 集計 ---------- */
-function dailyScore(date) {
-  const t = topicFor(date); const ans = S.daily[date] || {};
-  let n = 0, c = 0;
-  t.qs.forEach(q => { if (q.id in ans) { n++; if (good(q.id, ans[q.id])) c++; } });
-  return { n, c, total: t.qs.length, done: n === t.qs.length };
+function dailyScore(date, subj) {
+  const ans = S.daily[date] || {};
+  let n = 0, c = 0, total = 0;
+  topicsFor(date).filter(t => !subj || t.subj === subj).forEach(t => t.qs.forEach(q => { total++; if (q.id in ans) { n++; if (good(q.id, ans[q.id])) c++; } }));
+  return { n, c, total, done: total > 0 && n === total };
 }
 function subjectStats(subjId) {
   let issued = 0, n = 0, c = 0;
   datesUpTo(today()).forEach(d => {
-    const t = topicFor(d);
-    if (t.subj !== subjId) return;
+    if (!topicFor(d, subjId)) return;
     issued++;
-    const s = dailyScore(d); n += s.n; c += s.c;
+    const s = dailyScore(d, subjId); n += s.n; c += s.c;
   });
   const tps = TOPICS.filter(t => t.subj === subjId);
   const mastered = tps.filter(t => t.qs.every(q => qState(q.id).st === 'ok')).length;
@@ -204,7 +209,7 @@ function weekDates(wk) {
 function weeklySet(wk) {
   if (S.sets[wk]) return S.sets[wk];
   const r = rng('week-' + wk);
-  const lists = shuffle(weekDates(wk).map(d => topicFor(d)), r).map(t => shuffle(t.qs.map(q => q.id), r));
+  const lists = shuffle(weekDates(wk).flatMap(d => topicsFor(d)), r).map(t => shuffle(t.qs.map(q => q.id), r));
   const picked = [];
   for (let round = 0; picked.length < PER_WEEK_TEST; round++) {
     let added = false;
@@ -293,7 +298,7 @@ function QCard(q, idx, get, set, meta, onChange) {
 /* ---------- ホーム ---------- */
 function Home() {
   for (const k in RSESS) delete RSESS[k];
-  const t = today(), tp = topicFor(t), sc = dailyScore(t), wk = weekStart(t);
+  const t = today(), tps = topicsFor(t), sc = dailyScore(t), wk = weekStart(t);
   const ws = weeklyScore(wk), avail = weekAvailable(wk), st = streak();
 
   const strip = h('div', { class: 'strip', role: 'list', 'aria-label': '今週の実施状況' });
@@ -309,14 +314,15 @@ function Home() {
     strip.append(inRange ? link('#d-' + d, 'daylink', cell) : cell);
   }
 
-  const todayCta = sc.done ? '結果を見る' : (sc.n ? '続きを解く' : '今日のテストを始める');
   const todayCard = h('section', { class: 'hero' },
-    h('div', { class: 'hero-top' }, chip(tp.subj), h('span', { class: 'hero-date' }, '今日のトピック')),
-    h('h2', { class: 'hero-title' }, tp.title),
-    h('p', { class: 'hero-sub' }, '要点を読んで、○×を' + tp.qs.length + '問。'),
+    h('div', { class: 'hero-top' }, h('span', { class: 'hero-date' }, '今日の出題（' + tps.length + '単元）')),
+    h('ul', { class: 'todaylist' }, tps.map(tp => {
+      const s1 = dailyScore(t, tp.subj);
+      return h('li', null, link('#d-' + t + '-' + tp.subj, 'todayrow', chip(tp.subj), h('span', { class: 'tr-title' }, tp.title),
+        h('span', { class: 'tr-prog' }, s1.done ? s1.c + '/' + s1.total : (s1.n ? s1.n + '/' + s1.total : '未'))));
+    })),
     h('div', { class: 'hero-foot' },
-      h('span', { class: 'prog' }, sc.done ? sc.c + ' / ' + sc.total + ' 正解' : sc.n + ' / ' + sc.total + ' 回答済み'),
-      link('#d-' + t, 'btn primary', todayCta)));
+      h('span', { class: 'prog' }, sc.done ? sc.c + ' / ' + sc.total + ' 正解' : sc.n + ' / ' + sc.total + ' 回答済み')));
 
   let weeklyCard;
   if (avail) {
@@ -368,9 +374,19 @@ function Home() {
 }
 
 /* ---------- 日次テスト ---------- */
-function Daily(date, from) {
+function Daily(date, subj, from) {
   const when = (date === today() ? '今日　' : '') + jdate(date);
-  return TopicPage(topicFor(date), date, from, when);
+  return TopicPage(topicFor(date, subj), date, from, when);
+}
+function DayIndex(date) {
+  const sc = dailyScore(date);
+  return h('main', { class: 'page' }, link('#home', 'back', '← トップ'),
+    h('header', { class: 'thead' }, h('div', { class: 'meta-row' }, h('span', { class: 'when' }, (date === today() ? '今日　' : '') + jdate(date))), h('h1', { class: 'ttitle' }, 'この日の出題（' + topicsFor(date).length + '単元）')),
+    h('ul', { class: 'hist' }, topicsFor(date).map(tp => {
+      const s = dailyScore(date, tp.subj);
+      const badge = s.done ? h('span', { class: 'badge ' + (s.c === s.total ? 'full' : 'bad') }, s.c + '/' + s.total) : (s.n ? h('span', { class: 'badge' }, s.n + '/' + s.total + ' 回答済み') : h('span', { class: 'badge none' }, '未回答'));
+      return h('li', null, link('#d-' + date + '-' + tp.subj, 'rowlink', h('span', { class: 'rl-main' }, h('span', { class: 'rl-date' }, SUBJ_BY_ID[tp.subj].name), h('span', { class: 'rl-title' }, tp.title)), badge));
+    })), Footer());
 }
 // 予定より先に解くページ（科目ページの「未出題」から開く）
 function EarlyPage(tp) { return TopicPage(tp, 'x-' + tp.id, '#s-' + tp.subj, '未出題（先に解く）'); }
@@ -388,17 +404,14 @@ function TopicPage(tp, key, from, whenText, opts) {
     const sc = scoreOf();
     resultBox.replaceChildren();
     if (sc.done) {
-      resultBox.className = 'summary-box show';
-      resultBox.append(
-        h('p', { class: 'big' }, sc.c + ' / ' + sc.total),
-        h('p', null, sc.c === sc.total ? '全問正解です。' : '間違えた問題は、解説を読み直しておきましょう。'));
+      resultBox.className = 'summary-box';
       if (opts.onDone) opts.onDone();
     } else resultBox.className = 'summary-box';
     refreshNext();
   }
   const nextBox = h('div', { class: 'nextbox' });
   function nextTopic() {
-    const issuedSet = new Set(datesUpTo(today()).map(d => topicFor(d).id));
+    const issuedSet = new Set(datesUpTo(today()).flatMap(d => topicsFor(d).map(x => x.id)));
     const list = TOPICS.filter(x => x.subj === tp.subj);
     const i = list.findIndex(x => x.id === tp.id);
     return list.slice(i + 1).find(x => !issuedSet.has(x.id) && !earlyDone(x)) || null;
@@ -410,7 +423,7 @@ function TopicPage(tp, key, from, whenText, opts) {
       nextBox.append(h('button', { type: 'button', class: 'btn primary nextbtn', onclick: opts.nextFn }, h('span', { class: 'nx-l' }, '次に進む'), h('span', { class: 'nx-t' }, 'ランダムで、まだ解いていない単元へ')));
       return;
     }
-    nextBox.append(h('button', { type: 'button', class: 'btn retrybtn', onclick: restart }, 'もう一度解く（記録はそのまま、解き直しとして追加）'));
+    nextBox.append(h('button', { type: 'button', class: 'btn retrybtn', onclick: restart }, 'もう一度解く'));
     const nt = nextTopic();
     if (nt) nextBox.append(link('#t-' + nt.id, 'btn nextbtn', h('span', { class: 'nx-l' }, '次に進む'), h('span', { class: 'nx-t' }, (nt.ch ? nt.ch + '　' : '') + nt.title)));
     else nextBox.append(h('p', { class: 'hint' }, 'この科目で先に解ける単元は、これで最後です。'));
@@ -423,7 +436,10 @@ function TopicPage(tp, key, from, whenText, opts) {
   let armed = false;
   resetBtn.addEventListener('click', () => {
     if (!armed) { armed = true; resetBtn.textContent = 'もう一度押すとリセット'; return; }
-    delete S.daily[key]; dropLog(key); save(); route();
+    const ids = new Set(tp.qs.map(q => q.id));
+    if (S.daily[key]) { ids.forEach(id => { delete S.daily[key][id]; }); if (!Object.keys(S.daily[key]).length) delete S.daily[key]; }
+    for (const id of ids) if (S.log[id]) { S.log[id] = S.log[id].filter(e => e.k !== key); if (!S.log[id].length) delete S.log[id]; }
+    save(); route();
   });
   const qs = tp.qs.map((q, i) => QCard(q, i,
     () => (attempt ? A : (S.daily[key] || {}))[q.id],
@@ -432,7 +448,7 @@ function TopicPage(tp, key, from, whenText, opts) {
   refreshResult();
   const backHref = from || '#home';
   return h('main', { class: 'page' },
-    link(backHref, 'back', '← ' + (from ? SUBJ_BY_ID[tp.subj].name + 'の一覧' : 'トップ')),
+    link(backHref, 'back', '← ' + (from && from.startsWith('#s-') ? SUBJ_BY_ID[tp.subj].name + 'の一覧' : from && from.startsWith('#d-') ? 'この日の出題' : 'トップ')),
     h('header', { class: 'thead' },
       h('div', { class: 'meta-row' }, chip(tp.subj), tp.ch ? h('span', { class: 'when' }, tp.ch) : null, h('span', { class: 'when' }, whenText)),
       h('h1', { class: 'ttitle' }, tp.title)),
@@ -444,7 +460,7 @@ function TopicPage(tp, key, from, whenText, opts) {
     h('div', { class: 'qlist' }, qs),
     resultBox,
     nextBox,
-    h('div', { class: 'nav-row' }, link('#s-' + tp.subj, 'btn', SUBJ_BY_ID[tp.subj].name + 'の一覧へ'), link('#home', 'btn ghost', 'トップへ')),
+    h('div', { class: 'nav-row' }, link('#s-' + tp.subj, 'btn', SUBJ_BY_ID[tp.subj].name + 'の一覧へ')),
     attempt ? null : h('div', { class: 'center' }, resetBtn),
     Footer());
 }
@@ -461,7 +477,7 @@ function randomPage(subjId, ci) {
       return h('main', { class: 'page' }, link('#s-' + subjId, 'back', '← ' + SUBJ_BY_ID[subjId].name + 'の一覧'),
         h('header', { class: 'thead' }, h('div', { class: 'meta-row' }, chip(subjId), h('span', { class: 'when' }, label + '　ランダム')), h('h1', { class: 'ttitle' }, 'このカテゴリは、一通り解きました')),
         h('p', { class: 'hint' }, '「' + label + '」の全 ' + st.done.size + ' 単元を、ランダムで解き終えました。もう一度やるときは、科目ページのランダムボタンから始めてください。'),
-        h('div', { class: 'nav-row' }, link('#s-' + subjId, 'btn', SUBJ_BY_ID[subjId].name + 'の一覧へ'), link('#home', 'btn ghost', 'トップへ')), Footer());
+        h('div', { class: 'nav-row' }, link('#s-' + subjId, 'btn', SUBJ_BY_ID[subjId].name + 'の一覧へ')), Footer());
     }
     st.cur = pool[Math.floor(Math.random() * pool.length)].id; st.key = newAttemptKey();
   }
@@ -545,43 +561,41 @@ function Weekly(wk) {
 
 /* ---------- 科目ページ ---------- */
 const TABSEL = {};
-const CHL = { '総則': 'A 総則', '物権': 'B 物権', '担保物権': 'C 担保物権', '債権総論': 'D 債権総論', '契約総論': 'E 契約総論', '契約各論': 'F 契約各論', '法定債権': 'G 法定債権', '親族': 'H 親族', '相続': 'I 相続', '不動産登記制度': 'A 不動産登記制度', '所有権に関する登記': 'B 所有権に関する登記', '担保権に関する登記': 'C 担保権に関する登記', '用益権に関する登記': 'D 用益権に関する登記', '仮登記': 'E 仮登記', 'その他の登記': 'F その他の登記', 'その他の手続': 'G その他の手続', '改正不登法': 'H 改正不登法' };
+const CHL = { '総則': 'A 総則', '物権': 'B 物権', '担保物権': 'C 担保物権', '債権総論': 'D 債権総論', '契約総論': 'E 契約総論', '契約各論': 'F 契約各論', '法定債権': 'G 法定債権', '親族': 'H 親族', '相続': 'I 相続', '不動産登記制度': 'A 不動産登記制度', '所有権に関する登記': 'B 所有権に関する登記', '担保権に関する登記': 'C 担保権に関する登記', '用益権に関する登記': 'D 用益権に関する登記', '仮登記': 'E 仮登記', 'その他の登記': 'F その他の登記', 'その他の手続': 'G その他の手続', '改正不登法': 'H 改正不登法',
+  '株式及び新株予約権': '商A 株式・新株予約権', '株式会社の機関': '商B 機関', '計算・定款変更': '商C 計算・定款', '株式会社の設立': '商D 設立', '解散・清算・社債': '商E 解散・清算・社債', '組織再編等': '商F 組織再編', '持分会社': '商G 持分会社', '商法総則・商行為': '商H 商法総則・商行為',
+  '登:商業登記総論': '登A 総論', '登:株式及び新株予約権に関する登記': '登B 株式・新株予約権', '登:役員等に関する登記': '登C 役員等', '登:資本金・定款変更等に関する登記': '登D 資本金・定款変更', '登:設立に関する登記': '登E 設立', '登:解散清算継続に関する登記': '登F 解散・清算・継続', '登:組織再編に関する登記': '登G 組織再編', '登:本店支店支配人に関する登記': '登H 本店・支店・支配人', '登:その他の登記': '登I その他' };
 const chOf = t => t.ch || 'その他';
+const chIdx = c => Object.keys(CHL).indexOf(c);
+const chCmp = (x, y) => chIdx(x) - chIdx(y);
 const RSESS = {};
 const newAttemptKey = () => 'p:' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
-function catList(subjId) { const cs = []; TOPICS.forEach(t => { if (t.subj === subjId && !cs.includes(chOf(t))) cs.push(chOf(t)); }); return cs.sort((x, y) => (CHL[x] || '').localeCompare(CHL[y] || '')); }
+function catList(subjId) { const cs = []; TOPICS.forEach(t => { if (t.subj === subjId && !cs.includes(chOf(t))) cs.push(chOf(t)); }); return cs.sort(chCmp); }
 function Subject(id) {
   const s = SUBJ_BY_ID[id];
   const k = subjectStats(id);
-  const entries = datesUpTo(today()).filter(d => topicFor(d).subj === id).reverse();
-  const first = addDays(START, SUBJECTS.findIndex(x => x.id === id));
-  const list = entries.length
-    ? h('ul', { class: 'hist' }, entries.map(d => {
-      const tp = topicFor(d), sc = dailyScore(d);
-      const badge = sc.done ? h('span', { class: 'badge ' + (sc.c === sc.total ? 'full' : 'bad') }, sc.c + '/' + sc.total)
-        : (sc.n ? h('span', { class: 'badge' }, sc.n + '/' + sc.total + ' 回答済み') : h('span', { class: 'badge none' }, '未回答'));
-      return h('li', null, link('#d-' + d + '-from-' + id, 'rowlink', h('span', { class: 'rl-main' }, h('span', { class: 'rl-date' }, jdate(d)), h('span', { class: 'rl-title' }, tp.title)), badge));
-    }))
-    : h('p', { class: 'hint' }, 'まだ出題がありません。最初の出題は ' + jdate(first) + ' です。');
-  const issued = new Set(datesUpTo(today()).map(d => topicFor(d).id));
-  const upcoming = TOPICS.filter(t => t.subj === id && !issued.has(t.id));
-  const nextDate = t => { for (let d = addDays(today(), 1), i = 0; i < 400; i++, d = addDays(d, 1)) if (topicFor(d).id === t.id) return d; return null; };
+  const issuedOn = {}; datesUpTo(today()).forEach(d => { const t = topicFor(d, id); if (t && !issuedOn[t.id]) issuedOn[t.id] = d; });
+  const upcoming = TOPICS.filter(t => t.subj === id);
+  const nextDate = t => { for (let d = addDays(today(), 1), i = 0; i < 400; i++, d = addDays(d, 1)) if (topicsFor(d).some(x => x.id === t.id)) return d; return null; };
   const rowFor = t => {
-    const ans = S.daily['x-' + t.id] || {}, n = Object.keys(ans).length;
-    const c = t.qs.filter(q => ans[q.id] === q.a).length;
-    const nd = nextDate(t);
+    let n = 0, c = 0;
+    t.qs.forEach(q => { const lg = S.log[q.id]; if (lg && lg.length) { n++; if (lg[lg.length - 1].ok) c++; } });
     const badge = n === t.qs.length ? h('span', { class: 'badge ' + (c === n ? 'full' : 'bad') }, c + '/' + n)
-      : (n ? h('span', { class: 'badge' }, n + '/' + t.qs.length + ' 回答済み') : h('span', { class: 'badge none' }, '先に解く'));
-    return h('li', null, link('#t-' + t.id, 'rowlink early', h('span', { class: 'rl-main' }, h('span', { class: 'rl-date' }, (nd ? '出題予定 ' + jdate(nd) : (earlyDone(t) ? '先に解答済み（定期出題はスキップ）' : '出題予定なし'))), h('span', { class: 'rl-title' }, t.title)), badge));
+      : (n ? h('span', { class: 'badge' }, n + '/' + t.qs.length + ' 回答済み') : h('span', { class: 'badge none' }, '未解答'));
+    const d = issuedOn[t.id], nd = d ? null : nextDate(t);
+    const sub = d ? '出題済み ' + jdate(d) : (nd ? '出題予定 ' + jdate(nd) : (earlyDone(t) ? '先に解答済み' : ''));
+    return h('li', null, link(d ? '#d-' + d + '-from-' + id : '#t-' + t.id, 'rowlink', h('span', { class: 'rl-main' }, sub ? h('span', { class: 'rl-date' }, sub) : null, h('span', { class: 'rl-title' }, t.title)), badge));
   };
-  const chs = []; upcoming.forEach(t => { if (!chs.includes(chOf(t))) chs.push(chOf(t)); }); chs.sort((x, y) => (CHL[x] || '').localeCompare(CHL[y] || ''));
-  const tabs = h('div', { class: 'tabs', role: 'tablist', 'aria-label': '単元' }), upBox = h('div');
+  const chs = []; upcoming.forEach(t => { if (!chs.includes(chOf(t))) chs.push(chOf(t)); }); chs.sort(chCmp);
+  const tabs = h('div', { class: 'tabs', role: 'tablist', 'aria-label': '単元' }), upBox = h('div'), randBox = h('div', { class: 'randbox' });
   function drawUp() {
     const sel = chs.includes(TABSEL[id]) ? TABSEL[id] : chs[0];
     tabs.replaceChildren(...chs.map(c => h('button', {
       type: 'button', role: 'tab', class: 'tab' + (c === sel ? ' on' : ''), 'aria-selected': c === sel ? 'true' : 'false',
       onclick: () => { TABSEL[id] = c; drawUp(); }
     }, CHL[c] || c, h('span', { class: 'tn' }, String(upcoming.filter(t => chOf(t) === c).length)))));
+    const ci = catList(id).indexOf(sel), tot = TOPICS.filter(t => t.subj === id && chOf(t) === sel).length;
+    randBox.replaceChildren(h('a', { href: '#rand-' + id + '-' + ci, class: 'randbtn', onclick: () => { delete RSESS[id + '|' + sel]; } },
+      h('span', { class: 'rb-l' }, '🎲 ランダム出題'), h('span', { class: 'rb-n' }, (chs.length > 1 ? (CHL[sel] || sel) + '　' : '') + '全' + tot + '単元からランダムに出題')));
     upBox.replaceChildren(h('ul', { class: 'hist' }, upcoming.filter(t => chOf(t) === sel).map(rowFor)));
   }
   (function () {
@@ -594,11 +608,7 @@ function Subject(id) {
   })();
   if (upcoming.length) drawUp();
   setTimeout(() => { const on = tabs.querySelector('.tab.on'); if (on) on.scrollIntoView({ block: 'nearest', inline: 'center' }); }, 0);
-  const upList = upcoming.length ? h('div', null, chs.length > 1 ? tabs : null, upBox) : h('p', { class: 'hint' }, '未出題のトピックはありません。');
-  const randBtns = h('div', { class: 'randgrid' }, catList(id).map((c, i) => h('a', {
-    href: '#rand-' + id + '-' + i, class: 'randbtn',
-    onclick: () => { delete RSESS[id + '|' + c]; }
-  }, h('span', { class: 'rb-l' }, '🎲 ' + (CHL[c] || c)), h('span', { class: 'rb-n' }, TOPICS.filter(t => t.subj === id && chOf(t) === c).length + '単元'))));
+  const upList = upcoming.length ? h('div', null, chs.length > 1 ? tabs : null, randBox, upBox) : h('p', { class: 'hint' }, '単元がありません。');
   return h('main', { class: 'page' },
     link('#home', 'back', '← トップ'),
     h('header', { class: 'thead subj-head', style: '--c:var(--c-' + id + ')' },
@@ -607,13 +617,8 @@ function Subject(id) {
         h('div', null, h('b', null, String(k.total)), h('span', null, '単元')),
         h('div', null, h('b', null, String(k.mastered)), h('span', null, '全問正解')),
         h('div', null, h('b', null, k.pct + '%'), h('span', null, '全問正解の割合')))),
-    h('h3', { class: 'sec' }, 'ランダム出題'),
-    h('p', { class: 'hint' }, 'カテゴリを選ぶと、そのカテゴリの中からランダムに1単元が出ます（解いたことのある単元も出ます）。解いたあとの「次に進む」では、今回まだ解いていない単元から、またランダムに出ます。'),
-    randBtns,
-    h('h3', { class: 'sec' }, 'これまでの出題'),
-    list,
-    h('h3', { class: 'sec' }, '未出題（' + upcoming.length + '）'),
-    h('p', { class: 'hint' }, '出題日前でも開いて解けます。ここでの解答は、出題日のテストとは別に記録されます。'),
+    h('h3', { class: 'sec' }, '単元一覧（' + upcoming.length + '）'),
+    h('p', { class: 'hint' }, 'どの単元も、いつでも何度でも解けます。正誤の履歴は、解いたあとに表示されます。'),
     upList, Footer());
 }
 
@@ -742,7 +747,7 @@ function route() {
   else if ((m = hash.match(/^rand-([a-z]+)-(\d+)$/)) && SUBJ_BY_ID[m[1]]) view = randomPage(m[1], Number(m[2]));
   else if ((m = hash.match(/^s-([a-z]+)$/)) && SUBJ_BY_ID[m[1]]) view = Subject(m[1]);
   else if ((m = hash.match(/^t-([a-z0-9-]+)$/)) && TOPIC_BY_ID[m[1]]) view = EarlyPage(TOPIC_BY_ID[m[1]]);
-  else if ((m = hash.match(/^d-(\d{4}-\d{2}-\d{2})(?:-from-([a-z]+))?$/)) && m[1] >= START && m[1] <= t) view = Daily(m[1], m[2] && SUBJ_BY_ID[m[2]] ? '#s-' + m[2] : null);
+  else if ((m = hash.match(/^d-(\d{4}-\d{2}-\d{2})(?:-(from-)?([a-z]+))?$/)) && m[1] >= START && m[1] <= t) view = m[3] && SUBJ_BY_ID[m[3]] && topicFor(m[1], m[3]) ? Daily(m[1], m[3], m[2] ? '#s-' + m[3] : '#d-' + m[1]) : DayIndex(m[1]);
   else view = Home();
   app.replaceChildren(view);
   window.scrollTo(0, 0);

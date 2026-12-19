@@ -3,4 +3,4 @@
 置くファイル（フォルダごと、そのまま）：
   index.html / app.js / data.js / manifest.webmanifest / sw.js / icons フォルダ
 
-更新したとき：sw.js の VERSION（'nikka-v3'）を 'nikka-v4' のように書き換えてください。
+更新したとき：sw.js の VERSION（'nikka-v4'）を 'nikka-v4' のように書き換えてください。
